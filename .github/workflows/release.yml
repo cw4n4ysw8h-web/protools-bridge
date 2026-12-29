@@ -1,0 +1,57 @@
+name: Build and Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from source
+        id: ver
+        run: |
+          VERSION=$(grep -m1 '^APP_VERSION' ProTools_bridge.py | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building v$VERSION"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install pyinstaller rumps pyserial pyautogui certifi
+
+      - name: Build app
+        run: |
+          python3 -m PyInstaller --clean --noconfirm --onedir --windowed \
+            --hidden-import rumps --hidden-import serial --hidden-import pyautogui \
+            --hidden-import WebKit --hidden-import objc --collect-all certifi \
+            --name ProTools_Bridge ProTools_bridge.py
+
+      - name: Sign and zip
+        run: |
+          xattr -cr dist/ProTools_Bridge.app || true
+          find dist/ProTools_Bridge.app -name '._*' -delete || true
+          codesign --force --deep --sign - dist/ProTools_Bridge.app
+          ditto -c -k --sequesterRsrc --keepParent dist/ProTools_Bridge.app dist/ProTools_Bridge.zip
+          ls -lh dist/ProTools_Bridge.zip
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.ver.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/ProTools_Bridge.zip --clobber
+          else
+            gh release create "$TAG" dist/ProTools_Bridge.zip \
+              --title "ProTools_Bridge $TAG" \
+              --notes "ProTools_Bridge $TAG"
+          fi
